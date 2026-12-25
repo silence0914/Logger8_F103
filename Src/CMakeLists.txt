@@ -1,14 +1,26 @@
 cmake_minimum_required(VERSION 3.22)
 
+# 目录顺序即依赖顺序：Bsp/Drv/Tool 先于 App/Task，
+# App 和 Task 才能拿到上层的 include 目录与链接依赖。
+add_subdirectory(Bsp)
+add_subdirectory(Drv)
+add_subdirectory(Tool)
 add_subdirectory(App)
 add_subdirectory(Task)
 
+# 把各层 OBJECT 库汇总成一个接口目标，由顶层 CMakeLists.txt 链入固件。
 add_library(Src INTERFACE)
 target_sources(Src INTERFACE
+    $<TARGET_OBJECTS:Bsp>
+    $<TARGET_OBJECTS:Drv>
+    $<TARGET_OBJECTS:Tool>
     $<TARGET_OBJECTS:App>
     $<TARGET_OBJECTS:Task>
 )
 target_link_libraries(Src INTERFACE
+    Bsp
+    Drv
+    Tool
     App
     Task
 )
