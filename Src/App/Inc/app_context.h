@@ -4,14 +4,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "bsp_adc.h"
+#include "bsp_uart.h"
+#include "drv_mpu6050.h"
 #include "drv_oled.h"
+#include "drv_w25q64.h"
 
 /*
  * 启动自检结果。
  *
  * App_Init() 在调度器启动前一次性填好；之后所有任务只读。
- * 每个字段都是“是否成功”，失败原因由对应驱动返回的 HAL 状态决定，
- * P2 先只显示 OK/FAIL，后续需要时再扩展成错误码。
+ * oled/mpu/flash/rtc 是 F1 要求的四项自检；
+ * adc/uart/board/i2c_mutex_ready 是程序运行需要的状态。
  */
 typedef struct
 {
@@ -19,13 +23,22 @@ typedef struct
     bool i2c_mutex_ready;   /* I2C 互斥锁创建成功 */
     bool oled_ready;        /* OLED 在线并且初始化成功 */
     bool mpu_ready;         /* MPU6050 在线并且初始化成功 */
+    bool flash_ready;       /* W25Q64 在线且 JEDEC ID 正确 */
+    bool rtc_ready;         /* RTC 时间/日期读取正常 */
+    bool adc_ready;         /* ADC 校准和 DMA 启动成功 */
+    bool uart_ready;        /* 串口接收初始化成功 */
+    uint32_t flash_jedec_id;/* 读回的 JEDEC ID，失败为 0 */
 } App_SelfTestStatus;
 
-/* 调度器启动前调用：发启动日志、建互斥锁、初始化 OLED/MPU。 */
+/* 调度器启动前调用：初始化外设、发启动日志和自检结果、最后建 I2C 互斥锁。 */
 void App_Init(void);
 
-/* 取得共享 OLED 对象和只读的自检结果。 */
+/* 取得各共享驱动对象和只读的自检结果。 */
 DRV_Oled *App_GetOled(void);
+DRV_Mpu6050 *App_GetMpu(void);
+BSP_Adc *App_GetAdc(void);
+BSP_Uart *App_GetUart(void);
+DRV_W25q64 *App_GetFlash(void);
 const App_SelfTestStatus *App_GetSelfTestStatus(void);
 
 /*

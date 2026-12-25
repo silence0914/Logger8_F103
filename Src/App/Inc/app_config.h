@@ -17,6 +17,9 @@
 #define APP_LED_HEARTBEAT_PERIOD_MS 500U
 #define APP_DISPLAY_REFRESH_PERIOD_MS 500U
 
+/* 粗测页读取 MPU6050 的周期（毫秒）；驱动内部仍按 100 ms 限速。 */
+#define APP_MPU_UPDATE_PERIOD_MS 100U
+
 /* 获取 I2C 互斥锁的最长等待时间（毫秒），拿不到就跳过本轮刷新。 */
 #define APP_I2C_LOCK_TIMEOUT_MS 100U
 

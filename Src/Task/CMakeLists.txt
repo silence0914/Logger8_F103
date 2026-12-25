@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 add_library(Task OBJECT
     Src/app_tasks.c
+    Src/app_hal_callback.c
     Src/task_display.c
 )
 target_include_directories(Task PUBLIC Inc)
