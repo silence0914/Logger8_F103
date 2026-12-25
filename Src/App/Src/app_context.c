@@ -5,6 +5,8 @@
 #include "bsp_uart.h"
 #include "drv_mpu6050.h"
 #include "drv_w25q64.h"
+#include "app_state.h"
+#include "log_store.h"
 #include "adc.h"
 #include "i2c.h"
 #include "rtc.h"
@@ -22,6 +24,8 @@ static DRV_Mpu6050 s_mpu;
 static BSP_Adc s_adc;
 static BSP_Uart s_uart;
 static DRV_W25q64 s_flash;
+static Log_Store s_log;
+static App_State s_state;
 static SemaphoreHandle_t s_i2c_mutex;
 static App_SelfTestStatus s_self_test;
 
@@ -83,6 +87,18 @@ void App_Init(void)
     }
 
     /*
+     * 日志存储初始化：读取两份元数据、必要时格式化，并从写指针扫描
+     * 未落盘记录。内部会擦写 W25Q64，必须在调度器启动前、且在任何
+     * 互斥锁创建之前完成，否则 FreeRTOS 临界区会屏蔽 TIM4 的 HAL tick，
+     * 导致 SPI/HAL 的超时等待卡死。
+     */
+    s_self_test.log_ready = false;
+    if (s_self_test.flash_ready)
+    {
+        s_self_test.log_ready = (Log_Store_Init(&s_log, &s_flash) == HAL_OK);
+    }
+
+    /*
      * RTC 自检：读一次时间和日期并检查字段范围。
      * 计划中的 §5.3 没有单独的 bsp_rtc，因此这里在组合根里做最小检查。
      */
@@ -92,15 +108,22 @@ void App_Init(void)
     App_ReportSelfTest();
 
     /*
-     * 互斥锁必须放在所有 HAL 外设初始化和启动日志之后创建。
+     * I2C 互斥锁和 App_State 状态锁必须放在所有 HAL 外设初始化、日志存储
+     * 初始化和启动日志之后创建。
      * 在调度器启动前调用 xSemaphoreCreateMutex() 会进入 FreeRTOS 临界区，
      * 此时 port 层的 uxCriticalNesting 尚未归零，退出后 BASEPRI 不会恢复，
      * TIM4 的 HAL tick 中断会被一直屏蔽直到 osKernelStart()；若后面还有
      * HAL_Delay 或 HAL_I2C/HAL_UART 超时等依赖 HAL_GetTick() 的调用，就会卡死。
-     * 创建失败也继续启动，任务里会跳过 I2C 访问，不会访问未保护的 I2C。
+     * 创建失败也继续启动，任务里会跳过相应访问。
      */
     s_i2c_mutex = xSemaphoreCreateMutex();
     s_self_test.i2c_mutex_ready = (s_i2c_mutex != NULL);
+
+    /*
+     * App_State_Init() 内部同样创建互斥锁，因此放在最后；它之后只允许
+     * osKernelInitialize()/任务创建等 RTOS 调用，不能再调用 HAL tick 相关接口。
+     */
+    s_self_test.state_ready = App_State_Init(&s_state);
 }
 
 DRV_Oled *App_GetOled(void)
@@ -126,6 +149,16 @@ BSP_Uart *App_GetUart(void)
 DRV_W25q64 *App_GetFlash(void)
 {
     return &s_flash;
+}
+
+Log_Store *App_GetLogStore(void)
+{
+    return &s_log;
+}
+
+App_State *App_GetState(void)
+{
+    return &s_state;
 }
 
 const App_SelfTestStatus *App_GetSelfTestStatus(void)

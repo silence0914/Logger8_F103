@@ -23,4 +23,16 @@
 /* 获取 I2C 互斥锁的最长等待时间（毫秒），拿不到就跳过本轮刷新。 */
 #define APP_I2C_LOCK_TIMEOUT_MS 100U
 
+/* 日志记录 flags 位定义，与 KICKOFF §4.3 对齐。 */
+#define APP_RECORD_FLAG_TEMP_ALARM 0x01U
+#define APP_RECORD_FLAG_TILT_ALARM 0x02U
+#define APP_RECORD_FLAG_RECORDING 0x04U
+#define APP_RECORD_FLAG_FLASH_ERROR 0x08U
+
+/* 日志定时周期（毫秒）；P5 的 LogTimer 使用。 */
+#define APP_LOG_PERIOD_MS 1000U
+
+/* 获取 App_State 状态锁的最长等待时间（毫秒）。 */
+#define APP_STATE_LOCK_TIMEOUT_MS 50U
+
 #endif /* LOGGER8_APP_CONFIG_H */
