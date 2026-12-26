@@ -21,13 +21,100 @@ static uint32_t TaskStorage_LastStoredSeq(const Log_Store *log)
     return (next_seq > LOG_SEQ_FIRST) ? (next_seq - 1U) : 0U;
 }
 
+/* 把持久化记录转换成最近记录页使用的轻量副本。 */
+static App_RecordView TaskStorage_ToRecordView(const Log_Record *record)
+{
+    App_RecordView view;
+
+    view.seq = record->seq;
+    view.date_bcd = record->date_bcd;
+    view.time_bcd = record->time_bcd;
+    view.temp_x10 = record->temp_x10;
+    view.lux_x10 = record->lux_x10;
+    view.pitch_x10 = record->pitch_x10;
+    view.roll_x10 = record->roll_x10;
+    view.thr_x10 = record->thr_x10;
+    view.flags = record->flags;
+    return view;
+}
+
+/*
+ * 上电恢复后从 Flash 读出最近几条记录填入状态快照，供最近记录页显示。
+ * 只由 TaskStorage 调用，保持 W25Q64 所有权约束；读取失败时保留已读部分。
+ */
+static void TaskStorage_LoadRecent(const App_SelfTestStatus *self_test,
+                                   const Log_Store *log)
+{
+    App_State *state = App_GetState();
+    App_Snapshot *snap;
+    uint32_t count;
+    uint32_t latest_seq;
+    uint32_t i;
+
+    if (state == NULL)
+    {
+        return;
+    }
+
+    snap = App_State_Lock(state, APP_STATE_LOCK_TIMEOUT_MS);
+    if (snap == NULL)
+    {
+        return;
+    }
+    snap->recent_record_count = 0U;
+    App_State_Unlock(state);
+
+    if ((self_test == NULL) || !self_test->log_ready ||
+        (log == NULL) || !Log_Store_IsReady(log))
+    {
+        return;
+    }
+
+    count = Log_Store_GetCount(log);
+    if (count == 0U)
+    {
+        return;
+    }
+    if (count > APP_RECENT_RECORD_COUNT)
+    {
+        count = APP_RECENT_RECORD_COUNT;
+    }
+
+    latest_seq = Log_Store_GetNextSeq(log);
+    if (latest_seq <= LOG_SEQ_FIRST)
+    {
+        return;
+    }
+    latest_seq--;
+
+    for (i = 0U; i < count; ++i)
+    {
+        Log_Record record;
+
+        if (Log_Store_Read(log, latest_seq - i, &record) != HAL_OK)
+        {
+            break;
+        }
+
+        snap = App_State_Lock(state, APP_STATE_LOCK_TIMEOUT_MS);
+        if (snap == NULL)
+        {
+            break;
+        }
+        snap->recent_records[i] = TaskStorage_ToRecordView(&record);
+        snap->recent_record_count = (uint8_t)(i + 1U);
+        App_State_Unlock(state);
+    }
+}
+
 /*
  * 把日志存储状态发布到 App_State，供 STATUS/OLED 读取。
  * 只做短暂的状态锁，不调用 Flash/HAL 接口。
  */
 static void TaskStorage_PublishState(const App_SelfTestStatus *self_test,
                                      const Log_Store *log,
-                                     bool flash_write_error)
+                                     bool flash_write_error,
+                                     const Log_Record *stored_record)
 {
     App_State *state = App_GetState();
     App_Snapshot *snap;
@@ -63,6 +150,21 @@ static void TaskStorage_PublishState(const App_SelfTestStatus *self_test,
         snap->flash_error = true;
         snap->flash_error_count++;
     }
+
+    if (stored_record != NULL)
+    {
+        uint32_t i;
+
+        for (i = APP_RECENT_RECORD_COUNT - 1U; i > 0U; --i)
+        {
+            snap->recent_records[i] = snap->recent_records[i - 1U];
+        }
+        snap->recent_records[0] = TaskStorage_ToRecordView(stored_record);
+        if (snap->recent_record_count < (uint8_t)APP_RECENT_RECORD_COUNT)
+        {
+            snap->recent_record_count++;
+        }
+    }
     App_State_Unlock(state);
 }
 
@@ -81,11 +183,13 @@ void TaskStorage(void *argument)
      * LogTimer 每秒置 EVT_SAMPLE；TaskSensor 另外有 1 s 超时兜底。
      */
     App_Tasks_StartLogTimer();
-    TaskStorage_PublishState(self_test, log, false);
+    TaskStorage_PublishState(self_test, log, false, NULL);
+    TaskStorage_LoadRecent(self_test, log);
 
     for (;;)
     {
         Log_Record record;
+        const Log_Record *stored_record = NULL;
         bool recording;
         bool log_ready;
         bool append_failed = false;
@@ -128,6 +232,7 @@ void TaskStorage(void *argument)
         if (recording && log_ready && (!append_failed))
         {
             /* 成功时 record.seq 已由 Log_Store_Append() 填好。 */
+            stored_record = &record;
         }
         else
         {
@@ -135,7 +240,7 @@ void TaskStorage(void *argument)
             record.seq = TaskStorage_LastStoredSeq(log);
         }
 
-        TaskStorage_PublishState(self_test, log, append_failed);
+        TaskStorage_PublishState(self_test, log, append_failed, stored_record);
 
         /* dump_queue 满时只丢弃本次 CSV 输出，不影响已经写入 Flash 的记录。 */
         if (dump_queue != NULL)

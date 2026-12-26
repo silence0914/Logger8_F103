@@ -17,10 +17,12 @@
 #include <stdio.h>
 #include <string.h>
 
-/* P6 只有实时页；P7 在这里增加统计页/最近页及对应翻页逻辑。 */
+/* 三页 OLED：实时 / 统计 / 最近记录；PB0 短按循环翻页。 */
 typedef enum
 {
     DISPLAY_PAGE_REALTIME = 0,
+    DISPLAY_PAGE_STATS,
+    DISPLAY_PAGE_RECENT,
     DISPLAY_PAGE_COUNT
 } DisplayPage;
 
@@ -225,6 +227,124 @@ static void Display_ShowRealtime(void)
     App_I2cUnlock();
 }
 
+/*
+ * 统计页：日志计数/最新序号/最老序号/丢弃数/剩余堆/Flash 状态。
+ * 数据来自 App_Snapshot，不直接访问 Flash，保持 W25Q64 只归 TaskStorage。
+ */
+static void Display_ShowStats(void)
+{
+    const App_SelfTestStatus *status = App_GetSelfTestStatus();
+    DRV_Oled *oled = App_GetOled();
+    App_Snapshot snap;
+    uint32_t last_seq;
+
+    if ((status == NULL) || (oled == NULL) || !status->oled_ready)
+    {
+        return;
+    }
+    if (!App_State_GetSnapshot(App_GetState(), &snap, APP_STATE_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+    if (!App_I2cLock(APP_I2C_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+
+    last_seq = (snap.log_next_seq > 0U) ? (snap.log_next_seq - 1U) : 0U;
+
+    DRV_Oled_ClearBuf(oled);
+    DRV_Oled_Printf(oled, 0, "STATS REC:%s", snap.recording ? "ON" : "OFF");
+    DRV_Oled_Printf(oled, 1, "COUNT:%lu", (unsigned long)snap.log_count);
+    DRV_Oled_Printf(oled, 2, "SEQ:%lu", (unsigned long)last_seq);
+    DRV_Oled_Printf(oled, 3, "OLDEST:%lu", (unsigned long)snap.log_oldest_seq);
+    DRV_Oled_Printf(oled, 4, "DROP:%lu", (unsigned long)snap.log_drop_count);
+    DRV_Oled_Printf(oled, 5, "HEAP:%luB",
+                    (unsigned long)xPortGetFreeHeapSize());
+    DRV_Oled_Printf(oled, 6, "FLASH:%s", snap.log_ready ? "OK" : "ERR");
+    DRV_Oled_Printf(oled, 7, "UP:%lus",
+                    (unsigned long)(snap.uptime_ms / 1000U));
+    (void)DRV_Oled_DrawFrame(oled);
+    App_I2cUnlock();
+}
+
+/*
+ * 最近记录页：显示 TaskStorage 缓存的最近落盘记录，最新在前。
+ * 每条记录占 3 行，2 条记录加页头/页脚正好填满 8 行 OLED。
+ */
+static void Display_ShowRecent(void)
+{
+    const App_SelfTestStatus *status = App_GetSelfTestStatus();
+    DRV_Oled *oled = App_GetOled();
+    App_Snapshot snap;
+    uint8_t record_count;
+    uint8_t i;
+
+    if ((status == NULL) || (oled == NULL) || !status->oled_ready)
+    {
+        return;
+    }
+    if (!App_State_GetSnapshot(App_GetState(), &snap, APP_STATE_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+    if (!App_I2cLock(APP_I2C_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+
+    record_count = snap.recent_record_count;
+    if (record_count > (uint8_t)APP_RECENT_RECORD_COUNT)
+    {
+        record_count = (uint8_t)APP_RECENT_RECORD_COUNT;
+    }
+
+    DRV_Oled_ClearBuf(oled);
+    DRV_Oled_Printf(oled, 0, "RECENT %u REC:%s",
+                    (unsigned)record_count,
+                    snap.recording ? "ON" : "OFF");
+
+    if (record_count == 0U)
+    {
+        DRV_Oled_Printf(oled, 1, "NO RECORDS");
+    }
+    else
+    {
+        for (i = 0U; i < record_count; ++i)
+        {
+            const App_RecordView *record = &snap.recent_records[i];
+            char temp_str[12];
+            char pitch_str[12];
+            char roll_str[12];
+            uint8_t row = (uint8_t)(1U + ((uint32_t)i * 3U));
+
+            (void)Conv_Temp10ToStr((int32_t)record->temp_x10, temp_str,
+                                   (uint32_t)sizeof(temp_str));
+            Display_FormatX10(record->pitch_x10, pitch_str, sizeof(pitch_str));
+            Display_FormatX10(record->roll_x10, roll_str, sizeof(roll_str));
+
+            /* date_bcd=0xYYYYMMDD、time_bcd=0x00HHMMSS，取月和日、时和分。 */
+            DRV_Oled_Printf(oled, row, "#%lu %02lX-%02lX %02lX:%02lX",
+                            (unsigned long)record->seq,
+                            (unsigned long)((record->date_bcd >> 8) & 0xFFU),
+                            (unsigned long)(record->date_bcd & 0xFFU),
+                            (unsigned long)((record->time_bcd >> 16) & 0xFFU),
+                            (unsigned long)((record->time_bcd >> 8) & 0xFFU));
+            DRV_Oled_Printf(oled, (uint8_t)(row + 1U), "T:%sC L:%lu.%lu",
+                            temp_str,
+                            (unsigned long)(record->lux_x10 / 10U),
+                            (unsigned long)(record->lux_x10 % 10U));
+            DRV_Oled_Printf(oled, (uint8_t)(row + 2U), "P:%s R:%s F%02X",
+                            pitch_str, roll_str,
+                            (unsigned)record->flags);
+        }
+    }
+
+    DRV_Oled_Printf(oled, 7, "TOTAL:%lu", (unsigned long)snap.log_count);
+    (void)DRV_Oled_DrawFrame(oled);
+    App_I2cUnlock();
+}
+
 /* PB1 短按切换记录开关；只改状态位，下一次 TaskSensor/TaskStorage 自然生效。 */
 static void TaskDisplay_ToggleRecording(void)
 {
@@ -307,7 +427,8 @@ void TaskDisplay(void *argument)
     (void)App_State_Heartbeat(App_GetState(), APP_TASK_ID_DISPLAY);
 
     /*
-     * 上电先显示一帧自检/粗测页（F1），停留 2 s 后进入 P6 实时页。
+     * 上电先显示一帧自检/粗测页（F1），停留 2 s 后进入实时页
+     * （默认页，PB0 可在实时/统计/最近记录三页间循环）。
      * 页面切换和刷新状态都在任务内，不阻塞其他任务。
      */
     TaskDisplay_UpdateMpu();
@@ -376,6 +497,14 @@ void TaskDisplay(void *argument)
             if (page == DISPLAY_PAGE_REALTIME)
             {
                 Display_ShowRealtime();
+            }
+            else if (page == DISPLAY_PAGE_STATS)
+            {
+                Display_ShowStats();
+            }
+            else if (page == DISPLAY_PAGE_RECENT)
+            {
+                Display_ShowRecent();
             }
             last_refresh_ms = now_ms;
             force_refresh = false;

@@ -28,6 +28,12 @@
 /* 上电自检页停留时间（毫秒），之后进入实时页。 */
 #define APP_DISPLAY_SELFTEST_MS 2000U
 
+/*
+ * 最近记录页缓存最近落盘记录的条数。
+ * 每条记录占 3 行，2 条记录 + 页头 + 页脚正好填满 8 行 OLED。
+ */
+#define APP_RECENT_RECORD_COUNT 2U
+
 /* 报警声光：LED 5 Hz 快闪（半周期 100 ms），蜂鸣器每秒短鸣 200 ms。 */
 #define APP_ALARM_LED_HALF_PERIOD_MS 100U
 #define APP_ALARM_BEEP_PERIOD_MS 1000U

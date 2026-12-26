@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "app_config.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
 
@@ -20,6 +21,25 @@ typedef enum
     APP_TASK_ID_DISPLAY,
     APP_TASK_ID_COUNT
 } App_TaskId;
+
+/*
+ * 最近记录页用的日志记录轻量副本。
+ *
+ * TaskStorage 在启动恢复和每次成功追加后填充，TaskDisplay 只读状态快照；
+ * 不直接包含 Log_Record，避免 App 层依赖 Drv/HAL 头文件。
+ */
+typedef struct
+{
+    uint32_t seq;
+    uint32_t date_bcd;
+    uint32_t time_bcd;
+    int16_t temp_x10;
+    uint16_t lux_x10;
+    int16_t pitch_x10;
+    int16_t roll_x10;
+    uint16_t thr_x10;
+    uint8_t flags;
+} App_RecordView;
 
 /*
  * 所有任务共享的运行时快照。
@@ -54,6 +74,10 @@ typedef struct
     uint32_t log_write_sector;
     uint32_t log_write_offset;
     uint32_t log_drop_count;
+
+    /* 最近写入 Flash 的记录（TaskStorage 写，最新在前；TaskDisplay 只读）。 */
+    App_RecordView recent_records[APP_RECENT_RECORD_COUNT];
+    uint8_t recent_record_count;
 
     /* 错误统计。 */
     uint32_t flash_error_count;
