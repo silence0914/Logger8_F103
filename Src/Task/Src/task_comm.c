@@ -41,6 +41,127 @@ static bool TaskComm_EqualsIgnoreCase(const char *a, const char *b)
     return ((*a == '\0') && (*b == '\0'));
 }
 
+/* 发送一段以 '\0' 结尾的固定文本；内部统一使用串口发送超时。 */
+static void TaskComm_SendText(const char *text)
+{
+    BSP_Uart *uart = App_GetUart();
+
+    if ((uart == NULL) || (text == NULL))
+    {
+        return;
+    }
+    (void)BSP_Uart_Transmit(uart, (const uint8_t *)text,
+                            (uint16_t)strlen(text),
+                            APP_BOOT_UART_TIMEOUT_MS);
+}
+
+/* HELP 的命令清单；V11 只要求列出命令，这里每行给一个命令。 */
+static void TaskComm_SendHelp(void)
+{
+    TaskComm_SendText("HELP\r\n"
+                      "STATUS\r\n"
+                      "DUMP 1..20\r\n"
+                      "SETTIME yyyy-MM-dd HH:mm:ss\r\n");
+}
+
+/*
+ * 从字符串当前位置解析固定长度的十进制数字。
+ * 解析成功时把游标前进 count 个字符，不处理符号、小数点或空格。
+ */
+static bool TaskComm_ParseDigits(const char **cursor, uint8_t count,
+                                 uint32_t *value)
+{
+    uint32_t parsed = 0U;
+    uint8_t i;
+
+    if ((cursor == NULL) || (*cursor == NULL) || (value == NULL))
+    {
+        return false;
+    }
+    for (i = 0U; i < count; ++i)
+    {
+        char c = (*cursor)[i];
+
+        if ((c < '0') || (c > '9'))
+        {
+            return false;
+        }
+        parsed = (parsed * 10U) + (uint32_t)(c - '0');
+    }
+    *cursor += count;
+    *value = parsed;
+    return true;
+}
+
+/* 解析 SETTIME 的参数：yyyy-MM-dd HH:mm:ss（日期与时间之间允许空格）。 */
+static bool TaskComm_ParseSetTime(const char *arg,
+                                  uint32_t *year, uint32_t *month,
+                                  uint32_t *day, uint32_t *hour,
+                                  uint32_t *minute, uint32_t *second)
+{
+    const char *p = arg;
+    uint32_t y;
+    uint32_t mo;
+    uint32_t d;
+    uint32_t h;
+    uint32_t mi;
+    uint32_t s;
+
+    if ((arg == NULL) || (year == NULL) || (month == NULL) ||
+        (day == NULL) || (hour == NULL) || (minute == NULL) ||
+        (second == NULL))
+    {
+        return false;
+    }
+
+    if (!TaskComm_ParseDigits(&p, 4U, &y) || (*p != '-'))
+    {
+        return false;
+    }
+    p++;
+    if (!TaskComm_ParseDigits(&p, 2U, &mo) || (*p != '-'))
+    {
+        return false;
+    }
+    p++;
+    if (!TaskComm_ParseDigits(&p, 2U, &d) || (*p != ' '))
+    {
+        return false;
+    }
+    while (*p == ' ')
+    {
+        p++;
+    }
+    if (!TaskComm_ParseDigits(&p, 2U, &h) || (*p != ':'))
+    {
+        return false;
+    }
+    p++;
+    if (!TaskComm_ParseDigits(&p, 2U, &mi) || (*p != ':'))
+    {
+        return false;
+    }
+    p++;
+    if (!TaskComm_ParseDigits(&p, 2U, &s) || (*p != '\0'))
+    {
+        return false;
+    }
+
+    *year = y;
+    *month = mo;
+    *day = d;
+    *hour = h;
+    *minute = mi;
+    *second = s;
+    return true;
+}
+
+/* 把一个 BCD 字节转成十进制数值，例如 0x24 → 24。 */
+static uint8_t TaskComm_BcdToDec(uint8_t value)
+{
+    return (uint8_t)((((uint32_t)(value >> 4U)) * 10U) + (value & 0x0FU));
+}
+
 /* 去掉命令首尾的空格/TAB；中间内容保持原样。 */
 static void TaskComm_Trim(char *line)
 {
@@ -95,13 +216,20 @@ static void TaskComm_PrintCsv(const Log_Record *record)
     }
 }
 
-/* P5 最小 STATUS：覆盖 KICKOFF 要求的 count/seq/oldest/drop/flash/rec/rtc/heap/alarm。 */
+/*
+ * STATUS：保留 P5 的 count/seq/oldest/next_seq/drop/flash/rec/alarm，
+ * P8 补齐当前 RTC 日期时间与各任务栈水位（单位 words）。
+ */
 static void TaskComm_SendStatus(void)
 {
     BSP_Uart *uart = App_GetUart();
-    const App_SelfTestStatus *self_test = App_GetSelfTestStatus();
     App_Snapshot snapshot;
-    char line[200];
+    char line[300];
+    char date_text[11] = "NA";
+    char time_text[9] = "NA";
+    uint32_t date_bcd = 0U;
+    uint32_t time_bcd = 0U;
+    bool rtc_ok;
     unsigned int alarm = 0U;
     uint32_t last_seq;
     int len;
@@ -113,9 +241,29 @@ static void TaskComm_SendStatus(void)
     if (!App_State_GetSnapshot(App_GetState(), &snapshot,
                                APP_STATE_LOCK_TIMEOUT_MS))
     {
-        (void)BSP_Uart_Transmit(uart, (const uint8_t *)"STATUS ERR\r\n",
-                                12U, APP_BOOT_UART_TIMEOUT_MS);
+        TaskComm_SendText("STATUS ERR\r\n");
         return;
+    }
+
+    /* 直接读一次 RTC，保证 SETTIME 后立刻发送 STATUS 也能看到新时间。 */
+    rtc_ok = App_RtcReadDateTime(&date_bcd, &time_bcd);
+    if (rtc_ok)
+    {
+        uint32_t year = ((uint32_t)TaskComm_BcdToDec((uint8_t)(date_bcd >> 24U)) *
+                         100U) +
+                        (uint32_t)TaskComm_BcdToDec((uint8_t)(date_bcd >> 16U));
+        uint32_t month = (uint32_t)TaskComm_BcdToDec((uint8_t) (date_bcd >> 8U));
+        uint32_t day = (uint32_t)TaskComm_BcdToDec((uint8_t)date_bcd);
+        uint32_t hour = (uint32_t)TaskComm_BcdToDec((uint8_t)(time_bcd >> 16U));
+        uint32_t minute = (uint32_t)TaskComm_BcdToDec((uint8_t)(time_bcd >> 8U));
+        uint32_t second = (uint32_t)TaskComm_BcdToDec((uint8_t)time_bcd);
+
+        (void)snprintf(date_text, sizeof(date_text), "%04lu-%02lu-%02lu",
+                       (unsigned long)year, (unsigned long)month,
+                       (unsigned long)day);
+        (void)snprintf(time_text, sizeof(time_text), "%02lu:%02lu:%02lu",
+                       (unsigned long)hour, (unsigned long)minute,
+                       (unsigned long)second);
     }
 
     last_seq = (snapshot.log_next_seq > LOG_SEQ_FIRST)
@@ -131,7 +279,8 @@ static void TaskComm_SendStatus(void)
 
     len = snprintf(line, sizeof(line),
                    "STATUS count=%lu seq=%lu oldest=%lu next_seq=%lu drop=%lu "
-                   "flash=%s rec=%s rtc=%s heap=%lu alarm=%u\r\n",
+                   "flash=%s rec=%s rtc=%s date=%s time=%s heap=%lu alarm=%u "
+                   "stack=sensor=%lu storage=%lu comm=%lu display=%lu\r\n",
                    (unsigned long)snapshot.log_count,
                    (unsigned long)last_seq,
                    (unsigned long)snapshot.log_oldest_seq,
@@ -139,9 +288,15 @@ static void TaskComm_SendStatus(void)
                    (unsigned long)snapshot.log_drop_count,
                    (snapshot.log_ready && (!snapshot.flash_error)) ? "OK" : "ERR",
                    snapshot.recording ? "ON" : "OFF",
-                   ((self_test != NULL) && self_test->rtc_ready) ? "OK" : "FAIL",
+                   rtc_ok ? "OK" : "FAIL",
+                   date_text,
+                   time_text,
                    (unsigned long)xPortGetFreeHeapSize(),
-                   alarm);
+                   alarm,
+                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_SENSOR),
+                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_STORAGE),
+                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_COMM),
+                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_DISPLAY));
     if ((len > 0) && (len < (int)sizeof(line)))
     {
         (void)BSP_Uart_Transmit(uart, (const uint8_t *)line,
@@ -149,19 +304,171 @@ static void TaskComm_SendStatus(void)
     }
 }
 
+/*
+ * 处理 DUMP n：只做参数校验并投递请求。
+ * 真正读取 Flash 与 DUMP_BEGIN/记录/DUMP_END 由 TaskStorage 完成，
+ * TaskComm 只负责串口输出，保持 W25Q64 的单所有权。
+ */
+static void TaskComm_HandleDump(const char *arg)
+{
+    const char *p = arg;
+    uint32_t value = 0U;
+    uint32_t digits = 0U;
+    QueueHandle_t request_queue;
+    App_CommRequest request;
+
+    if ((p == NULL) || (*p == '\0'))
+    {
+        TaskComm_SendText("DUMP_ERR\r\n");
+        return;
+    }
+    while (*p != '\0')
+    {
+        if ((*p < '0') || (*p > '9') || (digits >= 2U))
+        {
+            TaskComm_SendText("DUMP_ERR\r\n");
+            return;
+        }
+        value = (value * 10U) + (uint32_t)(*p - '0');
+        digits++;
+        p++;
+    }
+    if ((digits == 0U) || (value < 1U) || (value > APP_DUMP_MAX_RECORDS))
+    {
+        TaskComm_SendText("DUMP_ERR\r\n");
+        return;
+    }
+
+    request_queue = App_Tasks_GetCommRequestQueue();
+    if (request_queue == NULL)
+    {
+        TaskComm_SendText("DUMP_ERR\r\n");
+        return;
+    }
+    request.kind = APP_COMM_REQ_DUMP;
+    request.value = value;
+    /* 队列满立即报错，不阻塞 TaskComm 的实时 CSV 输出。 */
+    if (xQueueSend(request_queue, &request, 0U) != pdTRUE)
+    {
+        TaskComm_SendText("DUMP_ERR\r\n");
+    }
+}
+
+/* 处理 SETTIME：解析格式后调用 RTC 设置接口，成功返回 OK。 */
+static void TaskComm_HandleSetTime(const char *arg)
+{
+    uint32_t year;
+    uint32_t month;
+    uint32_t day;
+    uint32_t hour;
+    uint32_t minute;
+    uint32_t second;
+
+    if (!TaskComm_ParseSetTime(arg, &year, &month, &day,
+                               &hour, &minute, &second) ||
+        !App_RtcSetDateTime((uint16_t)year, (uint8_t)month, (uint8_t)day,
+                            (uint8_t)hour, (uint8_t)minute, (uint8_t)second))
+    {
+        TaskComm_SendText("ERR SETTIME\r\n");
+        return;
+    }
+    TaskComm_SendText("OK\r\n");
+}
+
+/* 处理 dump_queue 中的一条消息：实时 CSV 或 DUMP 帧/记录。 */
+static void TaskComm_HandleCommMessage(const App_CommMessage *message)
+{
+    if (message == NULL)
+    {
+        return;
+    }
+
+    switch (message->kind)
+    {
+    case APP_COMM_MSG_CSV:
+        TaskComm_PrintCsv(&message->record);
+        break;
+    case APP_COMM_MSG_DUMP_BEGIN:
+        TaskComm_SendText("DUMP_BEGIN\r\n");
+        break;
+    case APP_COMM_MSG_DUMP_RECORD:
+        TaskComm_PrintCsv(&message->record);
+        break;
+    case APP_COMM_MSG_DUMP_END:
+        TaskComm_SendText("DUMP_END\r\n");
+        break;
+    case APP_COMM_MSG_DUMP_ERROR:
+        TaskComm_SendText("DUMP_ERR\r\n");
+        TaskComm_SendText("DUMP_END\r\n");
+        break;
+    default:
+        break;
+    }
+}
+
 static void TaskComm_HandleLine(char *line)
 {
+    char *arg;
+
     TaskComm_Trim(line);
     if (line[0] == '\0')
     {
         return;
     }
 
-    if (TaskComm_EqualsIgnoreCase(line, "STATUS"))
+    /*
+     * 把首单词和参数分开：命令单词大小写不敏感，参数按原样交给各解析函数。
+     * 例如 "settime 2026-12-24 21:00:00" → line="settime"，arg="2026-12-24 21:00:00"。
+     */
+    arg = line;
+    while ((*arg != '\0') && (*arg != ' ') && (*arg != '\t'))
     {
-        TaskComm_SendStatus();
+        arg++;
     }
-    /* P5 只实现 STATUS；HELP/DUMP/SETTIME 留给 P8。 */
+    if (*arg != '\0')
+    {
+        *arg = '\0';
+        arg++;
+        while ((*arg == ' ') || (*arg == '\t'))
+        {
+            arg++;
+        }
+    }
+
+    if (TaskComm_EqualsIgnoreCase(line, "HELP"))
+    {
+        if (*arg != '\0')
+        {
+            TaskComm_SendText("ERR ARG\r\n");
+        }
+        else
+        {
+            TaskComm_SendHelp();
+        }
+    }
+    else if (TaskComm_EqualsIgnoreCase(line, "STATUS"))
+    {
+        if (*arg != '\0')
+        {
+            TaskComm_SendText("ERR ARG\r\n");
+        }
+        else
+        {
+            TaskComm_SendStatus();
+        }
+    }
+    else if (TaskComm_EqualsIgnoreCase(line, "DUMP"))
+    {
+        TaskComm_HandleDump(arg);
+    }
+    else if (TaskComm_EqualsIgnoreCase(line, "SETTIME"))
+    {
+        TaskComm_HandleSetTime(arg);
+    }
+    else
+    {
+        TaskComm_SendText("ERR UNKNOWN\r\n");
+    }
 }
 
 /* 从 BSP 环形缓冲区取出所有可用字节，按 CR/LF 切行。 */
@@ -223,7 +530,7 @@ void TaskComm(void *argument)
 
     for (;;)
     {
-        Log_Record record;
+        App_CommMessage message;
 
         (void)App_State_Heartbeat(state, APP_TASK_ID_COMM);
 
@@ -232,9 +539,9 @@ void TaskComm(void *argument)
 
         if (dump_queue != NULL)
         {
-            while (xQueueReceive(dump_queue, &record, 0U) == pdTRUE)
+            while (xQueueReceive(dump_queue, &message, 0U) == pdTRUE)
             {
-                TaskComm_PrintCsv(&record);
+                TaskComm_HandleCommMessage(&message);
             }
         }
 

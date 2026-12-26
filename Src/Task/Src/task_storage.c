@@ -168,6 +168,97 @@ static void TaskStorage_PublishState(const App_SelfTestStatus *self_test,
     App_State_Unlock(state);
 }
 
+/* 向 dump_queue 发送一条消息；实时 CSV 用 0 超时，DUMP 用 APP_DUMP_SEND_TIMEOUT_MS。 */
+static bool TaskStorage_SendCommMessage(QueueHandle_t dump_queue,
+                                        const App_CommMessage *message,
+                                        TickType_t wait_ticks)
+{
+    if ((dump_queue == NULL) || (message == NULL))
+    {
+        return false;
+    }
+    return (xQueueSend(dump_queue, message, wait_ticks) == pdTRUE);
+}
+
+/*
+ * 处理来自 TaskComm 的 DUMP 请求。
+ *
+ * 只在 TaskStorage 里读取 Flash，保持 W25Q64 单所有权；按 seq 从小到大
+ * （时间正序）输出最近 requested 条记录。成功发送 BEGIN/RECORD/END，
+ * 任一阶段失败发送 DUMP_ERROR（TaskComm 会输出 DUMP_ERR 与 DUMP_END）。
+ */
+static void TaskStorage_HandleDumpRequest(const App_SelfTestStatus *self_test,
+                                          const Log_Store *log,
+                                          QueueHandle_t dump_queue,
+                                          uint32_t requested)
+{
+    App_CommMessage message = {0};
+    uint32_t count;
+    uint32_t first_seq;
+    uint32_t i;
+
+    if ((self_test == NULL) || !self_test->log_ready ||
+        (log == NULL) || !Log_Store_IsReady(log))
+    {
+        message.kind = APP_COMM_MSG_DUMP_ERROR;
+        (void)TaskStorage_SendCommMessage(
+            dump_queue, &message, pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS));
+        return;
+    }
+    if (requested == 0U)
+    {
+        return;
+    }
+    if (requested > APP_DUMP_MAX_RECORDS)
+    {
+        requested = APP_DUMP_MAX_RECORDS;
+    }
+
+    count = Log_Store_GetCount(log);
+    if (count > requested)
+    {
+        count = requested;
+    }
+
+    message.kind = APP_COMM_MSG_DUMP_BEGIN;
+    if (!TaskStorage_SendCommMessage(
+            dump_queue, &message, pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS)))
+    {
+        return;
+    }
+
+    if (count > 0U)
+    {
+        first_seq = Log_Store_GetNextSeq(log) - count;
+        for (i = 0U; i < count; ++i)
+        {
+            if (Log_Store_Read(log, first_seq + i, &message.record) != HAL_OK)
+            {
+                message.kind = APP_COMM_MSG_DUMP_ERROR;
+                (void)TaskStorage_SendCommMessage(
+                    dump_queue, &message,
+                    pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS));
+                return;
+            }
+            message.kind = APP_COMM_MSG_DUMP_RECORD;
+            if (!TaskStorage_SendCommMessage(
+                    dump_queue, &message,
+                    pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS)))
+            {
+                message.kind = APP_COMM_MSG_DUMP_ERROR;
+                (void)TaskStorage_SendCommMessage(
+                    dump_queue, &message,
+                    pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS));
+                return;
+            }
+        }
+    }
+
+    message.kind = APP_COMM_MSG_DUMP_END;
+    (void)TaskStorage_SendCommMessage(
+        dump_queue, &message, pdMS_TO_TICKS(APP_DUMP_SEND_TIMEOUT_MS));
+}
+
 void TaskStorage(void *argument)
 {
     Log_Store *log = App_GetLogStore();
@@ -175,6 +266,7 @@ void TaskStorage(void *argument)
     App_State *state = App_GetState();
     QueueHandle_t storage_queue = App_Tasks_GetStorageQueue();
     QueueHandle_t dump_queue = App_Tasks_GetDumpQueue();
+    QueueHandle_t comm_req_queue = App_Tasks_GetCommRequestQueue();
 
     (void)argument;
 
@@ -189,12 +281,28 @@ void TaskStorage(void *argument)
     for (;;)
     {
         Log_Record record;
+        App_CommRequest request;
         const Log_Record *stored_record = NULL;
         bool recording;
         bool log_ready;
         bool append_failed = false;
 
         (void)App_State_Heartbeat(state, APP_TASK_ID_STORAGE);
+
+        /*
+         * 优先处理 DUMP 请求：整个 DUMP 在本次循环里连续投入 dump_queue，
+         * 期间不投递实时 CSV，避免 DUMP 帧与每秒 CSV 行交错。
+         */
+        if ((comm_req_queue != NULL) &&
+            (xQueueReceive(comm_req_queue, &request, 0U) == pdTRUE))
+        {
+            if (request.kind == APP_COMM_REQ_DUMP)
+            {
+                TaskStorage_HandleDumpRequest(self_test, log, dump_queue,
+                                              request.value);
+            }
+            continue;
+        }
 
         if (storage_queue == NULL)
         {
@@ -245,7 +353,11 @@ void TaskStorage(void *argument)
         /* dump_queue 满时只丢弃本次 CSV 输出，不影响已经写入 Flash 的记录。 */
         if (dump_queue != NULL)
         {
-            (void)xQueueSend(dump_queue, &record, 0U);
+            App_CommMessage message;
+
+            message.kind = APP_COMM_MSG_CSV;
+            message.record = record;
+            (void)TaskStorage_SendCommMessage(dump_queue, &message, 0U);
         }
     }
 }

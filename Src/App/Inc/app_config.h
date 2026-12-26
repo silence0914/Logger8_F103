@@ -45,19 +45,30 @@
 /* 队列深度：storage_queue 8 条（Sensor→Storage），dump_queue 8 条（Storage→Comm）。 */
 #define APP_STORAGE_QUEUE_DEPTH 8U
 #define APP_DUMP_QUEUE_DEPTH 8U
+/* Comm→Storage 的请求队列深度（P8：DUMP 请求，请求结构见 app_tasks.h）。 */
+#define APP_COMM_REQ_QUEUE_DEPTH 4U
 
 /* 单行串口命令最长 64 字符（不含结尾 '\0'），与 KICKOFF §4.3 一致。 */
 #define APP_COMMAND_LINE_MAX 64U
+/* DUMP n 单次最多导出的记录数，与 KICKOFF 的 F7 一致。 */
+#define APP_DUMP_MAX_RECORDS 20U
 
 /* TaskStorage 等队列超时与 TaskComm 轮询间隔（毫秒）。 */
 #define APP_STORAGE_WAIT_MS 500U
 #define APP_COMM_LOOP_MS 20U
+/*
+ * TaskStorage 向 dump_queue 投放 DUMP 消息时的最长等待时间（毫秒）。
+ * 队列满时由 TaskComm 取走消息即可继续，不无限阻塞。
+ */
+#define APP_DUMP_SEND_TIMEOUT_MS 200U
 
 /*
  * 获取 I2C 互斥锁的最长等待时间（毫秒）。
  * OLED 整帧约 95 ms（8 页 × 131 B @100 kHz），给 TaskSensor 留出等待余量。
  */
 #define APP_I2C_LOCK_TIMEOUT_MS 200U
+/* 获取 RTC 互斥锁的最长等待时间（毫秒）；读写 RTC 本身很短。 */
+#define APP_RTC_LOCK_TIMEOUT_MS 50U
 
 /* 日志记录 flags 位定义，与 KICKOFF §4.3 对齐。 */
 #define APP_RECORD_FLAG_TEMP_ALARM 0x01U

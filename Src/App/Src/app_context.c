@@ -30,6 +30,7 @@ static DRV_W25q64 s_flash;
 static Log_Store s_log;
 static App_State s_state;
 static SemaphoreHandle_t s_i2c_mutex;
+static SemaphoreHandle_t s_rtc_mutex;
 static App_SelfTestStatus s_self_test;
 static DRV_Button s_button_page;
 static DRV_Button s_button_record;
@@ -139,8 +140,8 @@ void App_Init(void)
     App_ReportSelfTest();
 
     /*
-     * I2C 互斥锁和 App_State 状态锁必须放在所有 HAL 外设初始化、日志存储
-     * 初始化和启动日志之后创建。
+     * I2C 互斥锁、RTC 互斥锁和 App_State 状态锁必须放在所有 HAL 外设初始化、
+     * 日志存储初始化和启动日志之后创建。
      * 在调度器启动前调用 xSemaphoreCreateMutex() 会进入 FreeRTOS 临界区，
      * 此时 port 层的 uxCriticalNesting 尚未归零，退出后 BASEPRI 不会恢复，
      * TIM4 的 HAL tick 中断会被一直屏蔽直到 osKernelStart()；若后面还有
@@ -149,6 +150,11 @@ void App_Init(void)
      */
     s_i2c_mutex = xSemaphoreCreateMutex();
     s_self_test.i2c_mutex_ready = (s_i2c_mutex != NULL);
+    /*
+     * P8：TaskSensor 读时间、TaskComm 执行 SETTIME/STATUS 时都要访问 hrtc，
+     * 用独立互斥锁保护，避免日期时间在读取过程中被改写。
+     */
+    s_rtc_mutex = xSemaphoreCreateMutex();
 
     /*
      * App_State_Init() 内部同样创建互斥锁，因此放在最后；它之后只允许
@@ -320,7 +326,56 @@ static uint8_t App_ToBcd(uint8_t value)
     return (uint8_t)(((value / 10U) << 4U) | (value % 10U));
 }
 
-bool App_RtcReadDateTime(uint32_t *date_bcd, uint32_t *time_bcd)
+/* 闰年判断：F1 的 RTC 年份按 2000~2099 年解释。 */
+static bool App_IsLeapYear(uint16_t year)
+{
+    return (((year % 4U) == 0U) && ((year % 100U) != 0U)) ||
+           ((year % 400U) == 0U);
+}
+
+/* 返回指定年月的天数；非法月份返回 0。 */
+static uint8_t App_DaysInMonth(uint16_t year, uint8_t month)
+{
+    static const uint8_t days[12] = {31U, 28U, 31U, 30U, 31U, 30U,
+                                     31U, 31U, 30U, 31U, 30U, 31U};
+
+    if ((month < 1U) || (month > 12U))
+    {
+        return 0U;
+    }
+    if ((month == 2U) && App_IsLeapYear(year))
+    {
+        return 29U;
+    }
+    return days[month - 1U];
+}
+
+/* 计算星期：返回 1=周一 ... 7=周日，供 HAL_RTC_SetDate 使用。 */
+static uint8_t App_Weekday(uint16_t year, uint8_t month, uint8_t day)
+{
+    static const uint8_t offsets[12] = {0U, 3U, 2U, 5U, 0U, 3U,
+                                        5U, 1U, 4U, 6U, 2U, 4U};
+    uint32_t y = year;
+    uint32_t w;
+
+    if ((month < 1U) || (month > 12U))
+    {
+        return 1U;
+    }
+    if (month < 3U)
+    {
+        y--;
+    }
+    w = (y + (y / 4U) - (y / 100U) + (y / 400U) +
+         (uint32_t)offsets[month - 1U] + (uint32_t)day) % 7U;
+    return (uint8_t)((w == 0U) ? 7U : w);
+}
+
+/*
+ * RTC 无锁读取实现。
+ * 调度器启动前的自检直接调用它；任务上下文通过 App_RtcReadDateTime() 加锁调用。
+ */
+static bool App_RtcReadDateTimeRaw(uint32_t *date_bcd, uint32_t *time_bcd)
 {
     RTC_TimeTypeDef time = {0};
     RTC_DateTypeDef date = {0};
@@ -363,9 +418,79 @@ bool App_RtcReadDateTime(uint32_t *date_bcd, uint32_t *time_bcd)
     return true;
 }
 
+/*
+ * 公共 RTC 读取接口：任务中与 SETTIME/STATUS 串行化。
+ * rtc_mutex 可能为 NULL（App_Init 自检阶段尚未创建），此时直接读取即可。
+ */
+bool App_RtcReadDateTime(uint32_t *date_bcd, uint32_t *time_bcd)
+{
+    bool locked = false;
+    bool ok;
+
+    if (s_rtc_mutex != NULL)
+    {
+        if (xSemaphoreTake(s_rtc_mutex,
+                           pdMS_TO_TICKS(APP_RTC_LOCK_TIMEOUT_MS)) != pdTRUE)
+        {
+            return false;
+        }
+        locked = true;
+    }
+
+    ok = App_RtcReadDateTimeRaw(date_bcd, time_bcd);
+    if (locked)
+    {
+        (void)xSemaphoreGive(s_rtc_mutex);
+    }
+    return ok;
+}
+
+/*
+ * 设置 RTC 时间与日期（SETTIME 命令使用）。
+ * 时间寄存器先写，再写日期；星期由日期计算，避免日期正确而 WeekDay 为 0。
+ */
+bool App_RtcSetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                        uint8_t hour, uint8_t minute, uint8_t second)
+{
+    RTC_TimeTypeDef time = {0};
+    RTC_DateTypeDef date = {0};
+    HAL_StatusTypeDef status;
+
+    if ((s_rtc_mutex == NULL) ||
+        (year < 2000U) || (year > 2099U) ||
+        (month < 1U) || (month > 12U) ||
+        (day < 1U) || (day > App_DaysInMonth(year, month)) ||
+        (hour > 23U) || (minute > 59U) || (second > 59U))
+    {
+        return false;
+    }
+    if (xSemaphoreTake(s_rtc_mutex,
+                       pdMS_TO_TICKS(APP_RTC_LOCK_TIMEOUT_MS)) != pdTRUE)
+    {
+        return false;
+    }
+
+    time.Hours = hour;
+    time.Minutes = minute;
+    time.Seconds = second;
+    date.WeekDay = App_Weekday(year, month, day);
+    date.Month = month;
+    date.Date = day;
+    date.Year = (uint8_t)(year - 2000U);
+
+    status = HAL_RTC_SetTime(&hrtc, &time, RTC_FORMAT_BIN);
+    if (status == HAL_OK)
+    {
+        status = HAL_RTC_SetDate(&hrtc, &date, RTC_FORMAT_BIN);
+    }
+    (void)xSemaphoreGive(s_rtc_mutex);
+    return (status == HAL_OK);
+}
+
 static bool App_CheckRtc(void)
 {
     uint32_t date_bcd = 0U;
     uint32_t time_bcd = 0U;
-    return App_RtcReadDateTime(&date_bcd, &time_bcd);
+    /* 此时 rtc_mutex 尚未创建，使用无锁版本完成上电自检。 */
+    return App_RtcReadDateTimeRaw(&date_bcd, &time_bcd);
 }

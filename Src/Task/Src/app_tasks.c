@@ -21,8 +21,11 @@
 static EventGroupHandle_t s_events;
 static QueueHandle_t s_storage_queue;
 static QueueHandle_t s_dump_queue;
+static QueueHandle_t s_comm_req_queue;
 static SemaphoreHandle_t s_uart_line_sem;
 static TimerHandle_t s_log_timer;
+/* P8：保存任务句柄，STATUS 用它查询各任务栈高水位。 */
+static TaskHandle_t s_task_handles[APP_TASK_ID_COUNT];
 
 /*
  * UART 行完成回调：在 USART1 接收中断里被 BSP 调用。
@@ -57,7 +60,13 @@ void App_Tasks_Create(void)
     /* 先创建对象，再创建任务；任务开始运行时所有句柄都已就绪。 */
     s_events = xEventGroupCreate();
     s_storage_queue = xQueueCreate(APP_STORAGE_QUEUE_DEPTH, sizeof(Log_Record));
-    s_dump_queue = xQueueCreate(APP_DUMP_QUEUE_DEPTH, sizeof(Log_Record));
+    /*
+     * P8：dump_queue 同时承载实时 CSV 与 DUMP 帧，所以元素改为带 kind 的
+     * App_CommMessage；comm_req_queue 只放 TaskComm 发来的 DUMP 请求。
+     */
+    s_dump_queue = xQueueCreate(APP_DUMP_QUEUE_DEPTH, sizeof(App_CommMessage));
+    s_comm_req_queue = xQueueCreate(APP_COMM_REQ_QUEUE_DEPTH,
+                                    sizeof(App_CommRequest));
     s_uart_line_sem = xSemaphoreCreateBinary();
 
     if (s_uart_line_sem != NULL)
@@ -77,16 +86,20 @@ void App_Tasks_Create(void)
 
     (void)xTaskCreate(TaskDisplay, "TaskDisplay",
                       APP_TASK_DISPLAY_STACK_WORDS, NULL,
-                      APP_TASK_DISPLAY_PRIORITY, NULL);
+                      APP_TASK_DISPLAY_PRIORITY,
+                      &s_task_handles[APP_TASK_ID_DISPLAY]);
     (void)xTaskCreate(TaskSensor, "TaskSensor",
                       APP_TASK_SENSOR_STACK_WORDS, NULL,
-                      APP_TASK_SENSOR_PRIORITY, NULL);
+                      APP_TASK_SENSOR_PRIORITY,
+                      &s_task_handles[APP_TASK_ID_SENSOR]);
     (void)xTaskCreate(TaskStorage, "TaskStorage",
                       APP_TASK_STORAGE_STACK_WORDS, NULL,
-                      APP_TASK_STORAGE_PRIORITY, NULL);
+                      APP_TASK_STORAGE_PRIORITY,
+                      &s_task_handles[APP_TASK_ID_STORAGE]);
     (void)xTaskCreate(TaskComm, "TaskComm",
                       APP_TASK_COMM_STACK_WORDS, NULL,
-                      APP_TASK_COMM_PRIORITY, NULL);
+                      APP_TASK_COMM_PRIORITY,
+                      &s_task_handles[APP_TASK_ID_COMM]);
 }
 
 void App_Tasks_StartLogTimer(void)
@@ -107,6 +120,11 @@ QueueHandle_t App_Tasks_GetDumpQueue(void)
     return s_dump_queue;
 }
 
+QueueHandle_t App_Tasks_GetCommRequestQueue(void)
+{
+    return s_comm_req_queue;
+}
+
 SemaphoreHandle_t App_Tasks_GetUartLineSemaphore(void)
 {
     return s_uart_line_sem;
@@ -115,4 +133,18 @@ SemaphoreHandle_t App_Tasks_GetUartLineSemaphore(void)
 EventGroupHandle_t App_Tasks_GetEvents(void)
 {
     return s_events;
+}
+
+uint32_t App_Tasks_GetStackWatermark(App_TaskId task)
+{
+    if ((task >= APP_TASK_ID_COUNT) || (s_task_handles[task] == NULL))
+    {
+        return 0U;
+    }
+
+    /*
+     * FreeRTOS 返回栈历史最小剩余空间（words）；任务刚创建、尚未运行时
+     * 该值可能较大，属于正常现象。
+     */
+    return (uint32_t)uxTaskGetStackHighWaterMark(s_task_handles[task]);
 }

@@ -44,9 +44,18 @@ void App_Init(void);
  * 读取 RTC 时间/日期并转成 BCD 定点数：
  *   date_bcd = 0xYYYYMMDD，time_bcd = 0x00HHMMSS。
  * 例如 2026-12-25 21:00:00 → date_bcd=0x20261225，time_bcd=0x00210000。
- * 读取失败或字段越界返回 false，输出参数不变。P5 由 TaskSensor 调用。
+ * 读取失败或字段越界返回 false，输出参数不变。
+ * 内部使用 rtc_mutex，TaskSensor 与 TaskComm 的 STATUS 都可调用。
  */
 bool App_RtcReadDateTime(uint32_t *date_bcd, uint32_t *time_bcd);
+
+/*
+ * 设置 RTC 日期/时间（十进制字段）。有效范围：
+ *   2000-01-01 00:00:00 ~ 2099-12-31 23:59:59。
+ * 内部使用 rtc_mutex；只能在任务上下文中调用，成功返回 true。
+ */
+bool App_RtcSetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                        uint8_t hour, uint8_t minute, uint8_t second);
 
 /* 取得各共享驱动对象和只读的自检结果。 */
 DRV_Oled *App_GetOled(void);
