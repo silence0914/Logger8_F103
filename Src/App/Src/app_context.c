@@ -124,6 +124,25 @@ void App_Init(void)
      * osKernelInitialize()/任务创建等 RTOS 调用，不能再调用 HAL tick 相关接口。
      */
     s_self_test.state_ready = App_State_Init(&s_state);
+
+    /*
+     * 调度器尚未启动，此时没有任务并发访问，直接填写初始快照。
+     * 这样 TaskSensor 采样和 TaskComm 的第一次 STATUS 就能拿到正确的
+     * 日志计数/序号，不必等 TaskStorage 第一次运行。
+     */
+    if (s_self_test.state_ready)
+    {
+        s_state.snapshot.log_ready = s_self_test.log_ready;
+        s_state.snapshot.flash_error = !s_self_test.log_ready;
+        if (s_self_test.log_ready)
+        {
+            s_state.snapshot.log_count = Log_Store_GetCount(&s_log);
+            s_state.snapshot.log_oldest_seq = Log_Store_GetOldestSeq(&s_log);
+            s_state.snapshot.log_next_seq = Log_Store_GetNextSeq(&s_log);
+            s_state.snapshot.log_write_sector = (uint32_t)s_log.write_sector;
+            s_state.snapshot.log_write_offset = (uint32_t)s_log.write_offset;
+        }
+    }
 }
 
 DRV_Oled *App_GetOled(void)
@@ -236,12 +255,30 @@ static void App_ReportSelfTest(void)
     snprintf(line, sizeof(line), "UART:%s\r\n",
              s_self_test.uart_ready ? "OK" : "FAIL");
     App_UartSend(line);
+
+    /* F9：两份元数据都无效时 Log_Store_Init() 会格式化，这里给出明确提示。 */
+    if (s_log.formatted)
+    {
+        App_UartSend("META:INIT\r\n");
+    }
 }
 
-static bool App_CheckRtc(void)
+/* 将 0~99 的十进制数压成两位 BCD，例如 26 → 0x26。 */
+static uint8_t App_ToBcd(uint8_t value)
+{
+    return (uint8_t)(((value / 10U) << 4U) | (value % 10U));
+}
+
+bool App_RtcReadDateTime(uint32_t *date_bcd, uint32_t *time_bcd)
 {
     RTC_TimeTypeDef time = {0};
     RTC_DateTypeDef date = {0};
+    uint32_t year;
+
+    if ((date_bcd == NULL) || (time_bcd == NULL))
+    {
+        return false;
+    }
 
     if (HAL_RTC_GetTime(&hrtc, &time, RTC_FORMAT_BIN) != HAL_OK)
     {
@@ -263,5 +300,21 @@ static bool App_CheckRtc(void)
         return false;
     }
 
+    /* F1 的 RTC 只给 00~99 年，这里按 2000~2099 年换算。 */
+    year = 2000U + (uint32_t)date.Year;
+    *date_bcd = ((uint32_t)App_ToBcd((uint8_t)(year / 100U)) << 24U) |
+                ((uint32_t)App_ToBcd((uint8_t)(year % 100U)) << 16U) |
+                ((uint32_t)App_ToBcd((uint8_t)date.Month) << 8U) |
+                (uint32_t)App_ToBcd((uint8_t)date.Date);
+    *time_bcd = ((uint32_t)App_ToBcd((uint8_t)time.Hours) << 16U) |
+                ((uint32_t)App_ToBcd((uint8_t)time.Minutes) << 8U) |
+                (uint32_t)App_ToBcd((uint8_t)time.Seconds);
     return true;
+}
+
+static bool App_CheckRtc(void)
+{
+    uint32_t date_bcd = 0U;
+    uint32_t time_bcd = 0U;
+    return App_RtcReadDateTime(&date_bcd, &time_bcd);
 }

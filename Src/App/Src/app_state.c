@@ -13,6 +13,11 @@ bool App_State_Init(App_State *state)
     }
 
     memset(state, 0, sizeof(*state));
+    /*
+     * F8：上电默认开启记录；P6 的 PB1 启停按键只修改这个字段，
+     * 暂停期间仍持续采集并输出 CSV，只是不写 Flash。
+     */
+    state->snapshot.recording = true;
     state->mutex = xSemaphoreCreateMutex();
     return (state->mutex != NULL);
 }

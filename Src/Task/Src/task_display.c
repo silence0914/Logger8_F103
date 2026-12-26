@@ -1,6 +1,7 @@
 #include "app_tasks.h"
 #include "app_config.h"
 #include "app_context.h"
+#include "app_state.h"
 #include "app_convert.h"
 #include "bsp_adc.h"
 #include "bsp_board.h"
@@ -144,6 +145,9 @@ void TaskDisplay(void *argument)
     last_refresh = last_toggle;
     last_mpu_update = last_toggle;
 
+    /* P9 的 TaskMonitor 会检查心跳；这里先每轮更新，不改变显示逻辑。 */
+    (void)App_State_Heartbeat(App_GetState(), APP_TASK_ID_DISPLAY);
+
     /* 上电先显示一帧自检/粗测页，之后每 500ms 刷新一次。 */
     TaskDisplay_UpdateMpu();
     Display_ShowSelfTest();
@@ -151,6 +155,7 @@ void TaskDisplay(void *argument)
     for (;;)
     {
         TickType_t now = xTaskGetTickCount();
+        (void)App_State_Heartbeat(App_GetState(), APP_TASK_ID_DISPLAY);
 
         if ((now - last_mpu_update) >= pdMS_TO_TICKS(APP_MPU_UPDATE_PERIOD_MS))
         {

@@ -13,6 +13,14 @@
 #define APP_TASK_DISPLAY_PRIORITY 1U
 #define APP_TASK_DISPLAY_PERIOD_MS 50U
 
+/* TaskSensor / TaskStorage / TaskComm 的任务参数（P5 采集→存储→CSV）。 */
+#define APP_TASK_SENSOR_STACK_WORDS 256U
+#define APP_TASK_SENSOR_PRIORITY 3U
+#define APP_TASK_STORAGE_STACK_WORDS 320U
+#define APP_TASK_STORAGE_PRIORITY 2U
+#define APP_TASK_COMM_STACK_WORDS 448U
+#define APP_TASK_COMM_PRIORITY 1U
+
 /* LED 心跳周期与 OLED 自检页刷新周期（毫秒）。 */
 #define APP_LED_HEARTBEAT_PERIOD_MS 500U
 #define APP_DISPLAY_REFRESH_PERIOD_MS 500U
@@ -20,8 +28,22 @@
 /* 粗测页读取 MPU6050 的周期（毫秒）；驱动内部仍按 100 ms 限速。 */
 #define APP_MPU_UPDATE_PERIOD_MS 100U
 
-/* 获取 I2C 互斥锁的最长等待时间（毫秒），拿不到就跳过本轮刷新。 */
-#define APP_I2C_LOCK_TIMEOUT_MS 100U
+/* 队列深度：storage_queue 8 条（Sensor→Storage），dump_queue 8 条（Storage→Comm）。 */
+#define APP_STORAGE_QUEUE_DEPTH 8U
+#define APP_DUMP_QUEUE_DEPTH 8U
+
+/* 单行串口命令最长 64 字符（不含结尾 '\0'），与 KICKOFF §4.3 一致。 */
+#define APP_COMMAND_LINE_MAX 64U
+
+/* TaskStorage 等队列超时与 TaskComm 轮询间隔（毫秒）。 */
+#define APP_STORAGE_WAIT_MS 500U
+#define APP_COMM_LOOP_MS 20U
+
+/*
+ * 获取 I2C 互斥锁的最长等待时间（毫秒）。
+ * OLED 整帧约 95 ms（8 页 × 131 B @100 kHz），给 TaskSensor 留出等待余量。
+ */
+#define APP_I2C_LOCK_TIMEOUT_MS 200U
 
 /* 日志记录 flags 位定义，与 KICKOFF §4.3 对齐。 */
 #define APP_RECORD_FLAG_TEMP_ALARM 0x01U
