@@ -21,11 +21,19 @@
 #define APP_TASK_COMM_STACK_WORDS 448U
 #define APP_TASK_COMM_PRIORITY 1U
 
-/* LED 心跳周期与 OLED 自检页刷新周期（毫秒）。 */
+/* LED 正常心跳（1 Hz，每 500 ms 翻转一次）与 OLED 实时页刷新周期。 */
 #define APP_LED_HEARTBEAT_PERIOD_MS 500U
 #define APP_DISPLAY_REFRESH_PERIOD_MS 500U
 
-/* 粗测页读取 MPU6050 的周期（毫秒）；驱动内部仍按 100 ms 限速。 */
+/* 上电自检页停留时间（毫秒），之后进入实时页。 */
+#define APP_DISPLAY_SELFTEST_MS 2000U
+
+/* 报警声光：LED 5 Hz 快闪（半周期 100 ms），蜂鸣器每秒短鸣 200 ms。 */
+#define APP_ALARM_LED_HALF_PERIOD_MS 100U
+#define APP_ALARM_BEEP_PERIOD_MS 1000U
+#define APP_ALARM_BEEP_DURATION_MS 200U
+
+/* 任务中读取 MPU6050 的周期（毫秒）；驱动内部仍按 100 ms 限速。 */
 #define APP_MPU_UPDATE_PERIOD_MS 100U
 
 /* 队列深度：storage_queue 8 条（Sensor→Storage），dump_queue 8 条（Storage→Comm）。 */

@@ -31,6 +31,40 @@ static int16_t TaskSensor_DegreeToX10(float degrees)
 }
 
 /*
+ * 温度报警回差：
+ *   - 当前未报警：temp >= 阈值才打开；
+ *   - 当前已报警：temp > 阈值 - 0.5 °C 保持，降到 <= 阈值 - 0.5 °C 关闭。
+ * 全部使用 0.1 °C 定点数，避免浮点和阈值附近抖动。
+ */
+static bool TaskSensor_UpdateTempAlarm(bool was_on, int32_t temp10, int32_t thr10)
+{
+    if (was_on)
+    {
+        return (temp10 > (thr10 - (int32_t)BOARD_THR_HYST_X10));
+    }
+    return (temp10 >= thr10);
+}
+
+/*
+ * 倾斜报警回差：
+ *   - 当前未报警：|pitch| 或 |roll| 大于 30° 才打开；
+ *   - 当前已报警：两侧都小于 25° 才关闭（任一侧 >= 25° 仍保持报警）。
+ */
+static bool TaskSensor_UpdateTiltAlarm(bool was_on, int32_t pitch10, int32_t roll10)
+{
+    const int32_t abs_pitch = (pitch10 < 0) ? -pitch10 : pitch10;
+    const int32_t abs_roll = (roll10 < 0) ? -roll10 : roll10;
+
+    if (was_on)
+    {
+        return ((abs_pitch >= (int32_t)BOARD_TILT_OFF_X10) ||
+                (abs_roll >= (int32_t)BOARD_TILT_OFF_X10));
+    }
+    return ((abs_pitch > (int32_t)BOARD_TILT_ON_X10) ||
+            (abs_roll > (int32_t)BOARD_TILT_ON_X10));
+}
+
+/*
  * 读取 MPU6050。
  *
  * 返回 true 表示本次拿到了有效的 pitch/roll；返回 false 时输出值不可用，
@@ -182,6 +216,18 @@ void TaskSensor(void *argument)
             snap->date_bcd = date_bcd;
             snap->time_bcd = time_bcd;
         }
+        if (adc_valid)
+        {
+            /* 用本次新温度和阈值更新温度报警；ADC 无效时保持上次状态。 */
+            snap->temp_alarm = TaskSensor_UpdateTempAlarm(
+                snap->temp_alarm, (int32_t)snap->temp_x10, (int32_t)snap->thr_x10);
+        }
+        if (mpu_valid)
+        {
+            /* 用本次新倾角更新倾斜报警；MPU 读失败时保持上次状态。 */
+            snap->tilt_alarm = TaskSensor_UpdateTiltAlarm(
+                snap->tilt_alarm, (int32_t)snap->pitch_x10, (int32_t)snap->roll_x10);
+        }
         snap->uptime_ms = uptime;
 
         if (mpu_error)
@@ -193,7 +239,7 @@ void TaskSensor(void *argument)
          * 记录里的 flags：
          *   bit2 记录中（来自 App_State，暂停时仍继续输出 CSV）；
          *   bit3 Flash 错误（状态里已有错误，或启动自检根本没有可用 Flash）。
-         *   bit0/bit1 留给 P6 的报警状态，这里直接带上当前快照值。
+         *   bit0/bit1 温度/倾斜报警（已在锁内按回差更新到快照）。
          */
         flags = 0U;
         if (snap->recording)

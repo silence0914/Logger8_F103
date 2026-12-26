@@ -5,15 +5,27 @@
 #include "app_convert.h"
 #include "bsp_adc.h"
 #include "bsp_board.h"
+#include "bsp_time.h"
+#include "drv_buzzer.h"
+#include "drv_button.h"
+#include "drv_led.h"
 #include "drv_mpu6050.h"
 #include "ftos_tool.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include <stdio.h>
 #include <string.h>
 
+/* P6 只有实时页；P7 在这里增加统计页/最近页及对应翻页逻辑。 */
+typedef enum
+{
+    DISPLAY_PAGE_REALTIME = 0,
+    DISPLAY_PAGE_COUNT
+} DisplayPage;
+
 /*
- * 显示 M1 自检 / 粗测页。
+ * 上电启动自检页（保留 F1 的四项检查与 V1-V4 粗测读数）。
  *
  * 页面同时给出：
  *   - F1 要求的四项自检：OLED / MPU6050 / W25Q64 / RTC；
@@ -72,7 +84,7 @@ static void Display_ShowSelfTest(void)
     }
 
     DRV_Oled_ClearBuf(oled);
-    DRV_Oled_Printf(oled, 0, "%s M1", APP_NAME);
+    DRV_Oled_Printf(oled, 0, "%s BOOT", APP_NAME);
     DRV_Oled_Printf(oled, 1, "OLED:%s MPU:%s",
                     status->oled_ready ? "OK" : "FAIL",
                     status->mpu_ready ? "OK" : "FAIL");
@@ -134,47 +146,239 @@ static void TaskDisplay_UpdateMpu(void)
     App_I2cUnlock();
 }
 
+/* 把 0.1 单位的有符号定点数格式化成“x.y”，实时页不用浮点 printf。 */
+static void Display_FormatX10(int16_t value, char *text, size_t text_size)
+{
+    int32_t scaled = (int32_t)value;
+    uint32_t magnitude = (scaled < 0) ? (uint32_t)(-scaled) : (uint32_t)scaled;
+
+    (void)snprintf(text, text_size, "%s%lu.%lu",
+                   (scaled < 0) ? "-" : "",
+                   (unsigned long)(magnitude / 10U),
+                   (unsigned long)(magnitude % 10U));
+}
+
+/*
+ * 实时页：时间/阈值/温度/光照/倾角/报警/记录状态。
+ * 先拷贝快照再拿 I2C 锁，避免与 TaskSensor 的“先 I2C、后状态锁”交叉。
+ */
+static void Display_ShowRealtime(void)
+{
+    const App_SelfTestStatus *status = App_GetSelfTestStatus();
+    DRV_Oled *oled = App_GetOled();
+    App_Snapshot snap;
+    char date_str[16];
+    char time_str[16];
+    char temp_str[12];
+    char thr_str[12];
+    char lux_str[12];
+    char pitch_str[12];
+    char roll_str[12];
+
+    if ((status == NULL) || (oled == NULL) || !status->oled_ready)
+    {
+        return;
+    }
+    if (!App_State_GetSnapshot(App_GetState(), &snap, APP_STATE_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+    if (!App_I2cLock(APP_I2C_LOCK_TIMEOUT_MS))
+    {
+        return;
+    }
+
+    /* date_bcd=0xYYYYMMDD、time_bcd=0x00HHMMSS，每个字节是两位 BCD。 */
+    (void)snprintf(date_str, sizeof(date_str), "%02lX%02lX-%02lX-%02lX",
+                   (unsigned long)((snap.date_bcd >> 24) & 0xFFU),
+                   (unsigned long)((snap.date_bcd >> 16) & 0xFFU),
+                   (unsigned long)((snap.date_bcd >> 8) & 0xFFU),
+                   (unsigned long)(snap.date_bcd & 0xFFU));
+    (void)snprintf(time_str, sizeof(time_str), "%02lX:%02lX:%02lX",
+                   (unsigned long)((snap.time_bcd >> 16) & 0xFFU),
+                   (unsigned long)((snap.time_bcd >> 8) & 0xFFU),
+                   (unsigned long)(snap.time_bcd & 0xFFU));
+
+    (void)Conv_Temp10ToStr((int32_t)snap.temp_x10, temp_str,
+                           (uint32_t)sizeof(temp_str));
+    (void)Conv_Temp10ToStr((int32_t)snap.thr_x10, thr_str,
+                           (uint32_t)sizeof(thr_str));
+    (void)snprintf(lux_str, sizeof(lux_str), "%lu.%lu",
+                   (unsigned long)(snap.lux_x10 / 10U),
+                   (unsigned long)(snap.lux_x10 % 10U));
+    Display_FormatX10(snap.pitch_x10, pitch_str, sizeof(pitch_str));
+    Display_FormatX10(snap.roll_x10, roll_str, sizeof(roll_str));
+
+    DRV_Oled_ClearBuf(oled);
+    DRV_Oled_Printf(oled, 0, "%s %s", date_str, time_str);
+    DRV_Oled_Printf(oled, 1, "REC:%s TMP-ALM:%s",
+                    snap.recording ? "ON" : "OFF",
+                    snap.temp_alarm ? "ON" : "OFF");
+    DRV_Oled_Printf(oled, 2, "TEMP:%sC THR:%sC", temp_str, thr_str);
+    DRV_Oled_Printf(oled, 3, "LUX:%s", lux_str);
+    DRV_Oled_Printf(oled, 4, "PITCH:%s", pitch_str);
+    DRV_Oled_Printf(oled, 5, "ROLL:%s", roll_str);
+    DRV_Oled_Printf(oled, 6, "TILT-ALM:%s", snap.tilt_alarm ? "ON" : "OFF");
+    DRV_Oled_Printf(oled, 7, "UP:%lus REALTIME",
+                    (unsigned long)(snap.uptime_ms / 1000U));
+    (void)DRV_Oled_DrawFrame(oled);
+    App_I2cUnlock();
+}
+
+/* PB1 短按切换记录开关；只改状态位，下一次 TaskSensor/TaskStorage 自然生效。 */
+static void TaskDisplay_ToggleRecording(void)
+{
+    App_State *state = App_GetState();
+    App_Snapshot *snapshot;
+
+    if (state == NULL)
+    {
+        return;
+    }
+    snapshot = App_State_Lock(state, APP_STATE_LOCK_TIMEOUT_MS);
+    if (snapshot != NULL)
+    {
+        snapshot->recording = !snapshot->recording;
+        App_State_Unlock(state);
+    }
+}
+
+/*
+ * LED/蜂鸣器输出：
+ *   - 无报警：LED 1 Hz 心跳；
+ *   - 有报警：LED 5 Hz 快闪，蜂鸣器每秒短鸣 200 ms。
+ * 时间基准与 BSP tick 一致，方便和驱动里的 DRV_Buzzer_Update 配合。
+ */
+static void TaskDisplay_UpdateAlarmOutputs(bool alarm, uint32_t now_ms,
+                                           bool *alarm_was_on,
+                                           uint32_t *last_beep_ms,
+                                           uint32_t *last_led_ms)
+{
+    DRV_Buzzer *buzzer = App_GetBuzzer();
+    DRV_LedOnOff *led = App_GetLed();
+    const uint32_t led_period_ms = alarm ? APP_ALARM_LED_HALF_PERIOD_MS
+                                         : APP_LED_HEARTBEAT_PERIOD_MS;
+
+    if (buzzer != NULL)
+    {
+        DRV_Buzzer_Update(buzzer);
+        if (alarm)
+        {
+            if (!(*alarm_was_on) ||
+                ((now_ms - *last_beep_ms) >= APP_ALARM_BEEP_PERIOD_MS))
+            {
+                DRV_Buzzer_BeepForMs(buzzer, APP_ALARM_BEEP_DURATION_MS);
+                *last_beep_ms = now_ms;
+            }
+        }
+        else if (*alarm_was_on)
+        {
+            DRV_Buzzer_Off(buzzer);
+        }
+    }
+
+    if (led != NULL)
+    {
+        if ((now_ms - *last_led_ms) >= led_period_ms)
+        {
+            DRV_LedOnOff_Toggle(led);
+            *last_led_ms = now_ms;
+        }
+    }
+    *alarm_was_on = alarm;
+}
+
 void TaskDisplay(void *argument)
 {
-    TickType_t last_toggle;
-    TickType_t last_refresh;
-    TickType_t last_mpu_update;
+    uint32_t now_ms = BSP_Time_GetTick();
+    uint32_t last_mpu_ms = now_ms;
+    uint32_t last_refresh_ms = now_ms;
+    uint32_t last_led_ms = now_ms;
+    uint32_t last_beep_ms = 0U;
+    uint32_t selftest_start_ms;
+    DisplayPage page = DISPLAY_PAGE_REALTIME;
+    bool selftest_done = false;
+    bool force_refresh = false;
+    bool alarm_was_on = false;
 
     (void)argument;
-    last_toggle = xTaskGetTickCount();
-    last_refresh = last_toggle;
-    last_mpu_update = last_toggle;
 
-    /* P9 的 TaskMonitor 会检查心跳；这里先每轮更新，不改变显示逻辑。 */
+    /* P9 的 TaskMonitor 会检查心跳；每轮循环都更新。 */
     (void)App_State_Heartbeat(App_GetState(), APP_TASK_ID_DISPLAY);
 
-    /* 上电先显示一帧自检/粗测页，之后每 500ms 刷新一次。 */
+    /*
+     * 上电先显示一帧自检/粗测页（F1），停留 2 s 后进入 P6 实时页。
+     * 页面切换和刷新状态都在任务内，不阻塞其他任务。
+     */
     TaskDisplay_UpdateMpu();
     Display_ShowSelfTest();
+    selftest_start_ms = BSP_Time_GetTick();
 
     for (;;)
     {
-        TickType_t now = xTaskGetTickCount();
+        DRV_Button *button_page = App_GetButtonPage();
+        DRV_Button *button_record = App_GetButtonRecord();
+        bool alarm = alarm_was_on;
+
+        now_ms = BSP_Time_GetTick();
         (void)App_State_Heartbeat(App_GetState(), APP_TASK_ID_DISPLAY);
 
-        if ((now - last_mpu_update) >= pdMS_TO_TICKS(APP_MPU_UPDATE_PERIOD_MS))
+        /*
+         * PB0/PB1 事件由 EXTI 触发对象、这里周期性轮询产生。
+         * 只处理短按；长按/双击不在本项目需求内，驱动返回 LONG 时忽略。
+         */
+        if ((button_page != NULL) &&
+            (DRV_Button_IsActive(button_page) == DRV_BUTTON_EVENT_SHORT))
+        {
+            page = (DisplayPage)(((uint32_t)page + 1U) %
+                                 (uint32_t)DISPLAY_PAGE_COUNT);
+            force_refresh = true;
+        }
+        if ((button_record != NULL) &&
+            (DRV_Button_IsActive(button_record) == DRV_BUTTON_EVENT_SHORT))
+        {
+            TaskDisplay_ToggleRecording();
+            force_refresh = true;
+        }
+
+        if ((now_ms - last_mpu_ms) >= APP_MPU_UPDATE_PERIOD_MS)
         {
             TaskDisplay_UpdateMpu();
-            last_mpu_update = now;
+            last_mpu_ms = now_ms;
         }
 
-        if ((now - last_refresh) >= pdMS_TO_TICKS(APP_DISPLAY_REFRESH_PERIOD_MS))
+        /* 报警状态由 TaskSensor 按回差更新；状态锁失败时沿用上次值。 */
         {
-            Display_ShowSelfTest();
-            last_refresh = now;
+            App_Snapshot snapshot;
+
+            if (App_State_GetSnapshot(App_GetState(), &snapshot,
+                                      APP_STATE_LOCK_TIMEOUT_MS))
+            {
+                alarm = (snapshot.temp_alarm || snapshot.tilt_alarm);
+            }
+        }
+        TaskDisplay_UpdateAlarmOutputs(alarm, now_ms, &alarm_was_on,
+                                       &last_beep_ms, &last_led_ms);
+
+        if (!selftest_done)
+        {
+            if ((now_ms - selftest_start_ms) >= APP_DISPLAY_SELFTEST_MS)
+            {
+                selftest_done = true;
+                force_refresh = true;
+            }
         }
 
-        if ((now - last_toggle) >= pdMS_TO_TICKS(APP_LED_HEARTBEAT_PERIOD_MS))
+        if (selftest_done &&
+            (force_refresh ||
+             ((now_ms - last_refresh_ms) >= APP_DISPLAY_REFRESH_PERIOD_MS)))
         {
-            /* 板载 LED 的端口和引脚从 bsp_board 取，任务里不写死 GPIO。 */
-            HAL_GPIO_TogglePin(Board_Port(BOARD_SIG_LED),
-                               Board_PinOf(BOARD_SIG_LED));
-            last_toggle = now;
+            if (page == DISPLAY_PAGE_REALTIME)
+            {
+                Display_ShowRealtime();
+            }
+            last_refresh_ms = now_ms;
+            force_refresh = false;
         }
         vTaskDelay(pdMS_TO_TICKS(APP_TASK_DISPLAY_PERIOD_MS));
     }

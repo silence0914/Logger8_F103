@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
+# 64 KB Flash 对 -O0 调试构建偏紧：应用层按体积优化，保留构建类型自带的
+# 调试信息；CubeMX 生成的 HAL/FreeRTOS 仍沿用原优化级别。
+add_compile_options(-Os)
+
 # 目录顺序即依赖顺序：Bsp/Drv/Tool 先于 App/Task，
 # App 和 Task 才能拿到上层的 include 目录与链接依赖。
 add_subdirectory(Bsp)

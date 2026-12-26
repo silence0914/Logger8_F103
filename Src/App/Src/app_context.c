@@ -3,6 +3,9 @@
 #include "bsp_adc.h"
 #include "bsp_board.h"
 #include "bsp_uart.h"
+#include "drv_buzzer.h"
+#include "drv_button.h"
+#include "drv_led.h"
 #include "drv_mpu6050.h"
 #include "drv_w25q64.h"
 #include "app_state.h"
@@ -28,6 +31,10 @@ static Log_Store s_log;
 static App_State s_state;
 static SemaphoreHandle_t s_i2c_mutex;
 static App_SelfTestStatus s_self_test;
+static DRV_Button s_button_page;
+static DRV_Button s_button_record;
+static DRV_Buzzer s_buzzer;
+static DRV_LedOnOff s_led;
 
 static void App_UartSend(const char *text);
 static void App_ReportSelfTest(void);
@@ -36,6 +43,30 @@ static bool App_CheckRtc(void);
 void App_Init(void)
 {
     static const char boot_banner[] = APP_BOOT_BANNER;
+
+    /*
+     * P6：先把按键/LED/蜂鸣器对象绑定到 bsp_board 引脚。
+     * EXTI0/1 已在 MX_GPIO_Init 中使能，提前初始化可让中断回调看到有效对象；
+     * 这些调用只操作 GPIO，不依赖 HAL tick 和 RTOS。
+     */
+    DRV_Button_Init(&s_button_page,
+                    Board_Port(BOARD_SIG_KEY_PAGE),
+                    Board_PinOf(BOARD_SIG_KEY_PAGE),
+                    BOARD_KEY_ACTIVE_STATE,
+                    BOARD_KEY_DEBOUNCE_MS);
+    DRV_Button_Init(&s_button_record,
+                    Board_Port(BOARD_SIG_KEY_RECORD),
+                    Board_PinOf(BOARD_SIG_KEY_RECORD),
+                    BOARD_KEY_ACTIVE_STATE,
+                    BOARD_KEY_DEBOUNCE_MS);
+    DRV_LedOnOff_Init(&s_led,
+                      Board_Port(BOARD_SIG_LED),
+                      Board_PinOf(BOARD_SIG_LED),
+                      BOARD_LED_ON_STATE);
+    DRV_Buzzer_Init(&s_buzzer,
+                    Board_Port(BOARD_SIG_BUZZER),
+                    Board_PinOf(BOARD_SIG_BUZZER),
+                    BOARD_BUZZER_ON_STATE);
 
     /*
      * 先启动串口接收通道，再发启动日志。
@@ -183,6 +214,26 @@ App_State *App_GetState(void)
 const App_SelfTestStatus *App_GetSelfTestStatus(void)
 {
     return &s_self_test;
+}
+
+DRV_Button *App_GetButtonPage(void)
+{
+    return &s_button_page;
+}
+
+DRV_Button *App_GetButtonRecord(void)
+{
+    return &s_button_record;
+}
+
+DRV_Buzzer *App_GetBuzzer(void)
+{
+    return &s_buzzer;
+}
+
+DRV_LedOnOff *App_GetLed(void)
+{
+    return &s_led;
 }
 
 bool App_I2cLock(uint32_t timeout_ms)

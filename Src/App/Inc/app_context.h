@@ -6,6 +6,9 @@
 
 #include "bsp_adc.h"
 #include "bsp_uart.h"
+#include "drv_buzzer.h"
+#include "drv_button.h"
+#include "drv_led.h"
 #include "drv_mpu6050.h"
 #include "drv_oled.h"
 #include "drv_w25q64.h"
@@ -34,7 +37,7 @@ typedef struct
     uint32_t flash_jedec_id;/* 读回的 JEDEC ID，失败为 0 */
 } App_SelfTestStatus;
 
-/* 调度器启动前调用：初始化外设和日志存储、发启动日志和自检结果、最后建互斥锁。 */
+/* 调度器启动前调用：初始化外设、UI 驱动和日志存储，发启动日志/自检结果，最后建互斥锁。 */
 void App_Init(void);
 
 /*
@@ -54,6 +57,15 @@ DRV_W25q64 *App_GetFlash(void);
 Log_Store *App_GetLogStore(void);
 App_State *App_GetState(void);
 const App_SelfTestStatus *App_GetSelfTestStatus(void);
+
+/*
+ * P6 UI 对象：两个按键、蜂鸣器和板载 LED。
+ * EXTI 回调只通过两个按键对象置位，业务事件由 TaskDisplay 轮询取得。
+ */
+DRV_Button *App_GetButtonPage(void);
+DRV_Button *App_GetButtonRecord(void);
+DRV_Buzzer *App_GetBuzzer(void);
+DRV_LedOnOff *App_GetLed(void);
 
 /*
  * 共享 I2C1 的最小互斥接口。
