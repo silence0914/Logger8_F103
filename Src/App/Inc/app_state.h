@@ -88,6 +88,15 @@ typedef struct
 
     /* 各任务每轮更新一次，TaskMonitor 用来判断是否卡死。 */
     uint32_t heartbeats[APP_TASK_ID_COUNT];
+
+    /*
+     * P9 看门狗监控：TaskMonitor 每 5 s 采样一次堆/栈水位；
+     * monitor_fault 置位后 TaskDisplay 不再重新打开蜂鸣器。
+     */
+    uint32_t heap_free;
+    uint32_t heap_min_ever;
+    uint32_t stack_watermarks[APP_TASK_ID_COUNT];
+    bool monitor_fault;
 } App_Snapshot;
 
 typedef struct

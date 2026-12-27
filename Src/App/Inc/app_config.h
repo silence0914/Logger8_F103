@@ -21,6 +21,15 @@
 #define APP_TASK_COMM_STACK_WORDS 448U
 #define APP_TASK_COMM_PRIORITY 1U
 
+/* TaskMonitor 的任务参数与监控周期（P9：IWDG + 心跳监控）。 */
+#define APP_TASK_MONITOR_STACK_WORDS 128U
+#define APP_TASK_MONITOR_PRIORITY 4U
+#define APP_TASK_MONITOR_PERIOD_MS 500U
+/* 某个任务的心跳超过 3 s 没有变化，判定为卡死。 */
+#define APP_MONITOR_STALE_MS 3000U
+/* 堆/栈水位采样周期，结果写入 App_Snapshot 供 STATUS 展示。 */
+#define APP_MONITOR_STATS_PERIOD_MS 5000U
+
 /* LED 正常心跳（1 Hz，每 500 ms 翻转一次）与 OLED 实时页刷新周期。 */
 #define APP_LED_HEARTBEAT_PERIOD_MS 500U
 #define APP_DISPLAY_REFRESH_PERIOD_MS 500U

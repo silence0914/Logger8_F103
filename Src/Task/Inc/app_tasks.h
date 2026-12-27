@@ -63,6 +63,7 @@ void TaskDisplay(void *argument);
 void TaskSensor(void *argument);
 void TaskStorage(void *argument);
 void TaskComm(void *argument);
+void TaskMonitor(void *argument);
 
 /* 任务间共享对象；创建前返回 NULL，使用方必须判空。 */
 QueueHandle_t App_Tasks_GetStorageQueue(void);

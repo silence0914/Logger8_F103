@@ -5,6 +5,7 @@ add_library(Task OBJECT
     Src/app_hal_callback.c
     Src/task_comm.c
     Src/task_display.c
+    Src/task_monitor.c
     Src/task_sensor.c
     Src/task_storage.c
 )

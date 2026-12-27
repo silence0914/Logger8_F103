@@ -272,7 +272,8 @@ void TaskStorage(void *argument)
 
     /*
      * 现在已经在任务上下文，Timer daemon 和定时器命令队列都已可用。
-     * LogTimer 每秒置 EVT_SAMPLE；TaskSensor 另外有 1 s 超时兜底。
+     * LogTimer 每秒置 EVT_SAMPLE；TaskSensor 只等待该事件，
+     * 不再设置同周期超时兜底，避免超时与事件竞争造成重复采样。
      */
     App_Tasks_StartLogTimer();
     TaskStorage_PublishState(self_test, log, false, NULL);

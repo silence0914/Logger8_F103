@@ -218,7 +218,9 @@ static void TaskComm_PrintCsv(const Log_Record *record)
 
 /*
  * STATUS：保留 P5 的 count/seq/oldest/next_seq/drop/flash/rec/alarm，
- * P8 补齐当前 RTC 日期时间与各任务栈水位（单位 words）。
+ * P8 补齐当前 RTC 日期时间与各任务栈水位（单位 words）；
+ * P9 增加堆最小值、Monitor 栈水位、错误计数和各任务心跳统计。
+ * 第一行保持原有字段，第二行输出 P9 监控统计，避免第一行超出缓冲区。
  */
 static void TaskComm_SendStatus(void)
 {
@@ -291,12 +293,34 @@ static void TaskComm_SendStatus(void)
                    rtc_ok ? "OK" : "FAIL",
                    date_text,
                    time_text,
-                   (unsigned long)xPortGetFreeHeapSize(),
+                   (unsigned long)snapshot.heap_free,
                    alarm,
-                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_SENSOR),
-                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_STORAGE),
-                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_COMM),
-                   (unsigned long)App_Tasks_GetStackWatermark(APP_TASK_ID_DISPLAY));
+                   (unsigned long)snapshot.stack_watermarks[APP_TASK_ID_SENSOR],
+                   (unsigned long)snapshot.stack_watermarks[APP_TASK_ID_STORAGE],
+                   (unsigned long)snapshot.stack_watermarks[APP_TASK_ID_COMM],
+                   (unsigned long)snapshot.stack_watermarks[APP_TASK_ID_DISPLAY]);
+    if ((len > 0) && (len < (int)sizeof(line)))
+    {
+        (void)BSP_Uart_Transmit(uart, (const uint8_t *)line,
+                                (uint16_t)len, APP_BOOT_UART_TIMEOUT_MS);
+    }
+
+    len = snprintf(line, sizeof(line),
+                   "STATUS heap_min=%lu stack_monitor=%lu "
+                   "err=flash:%lu,i2c:%lu,mpu:%lu,adc:%lu,uart:%lu "
+                   "hb=mon:%lu,sensor:%lu,storage:%lu,comm:%lu,display:%lu\r\n",
+                   (unsigned long)snapshot.heap_min_ever,
+                   (unsigned long)snapshot.stack_watermarks[APP_TASK_ID_MONITOR],
+                   (unsigned long)snapshot.flash_error_count,
+                   (unsigned long)snapshot.i2c_error_count,
+                   (unsigned long)snapshot.mpu_error_count,
+                   (unsigned long)snapshot.adc_error_count,
+                   (unsigned long)snapshot.uart_error_count,
+                   (unsigned long)snapshot.heartbeats[APP_TASK_ID_MONITOR],
+                   (unsigned long)snapshot.heartbeats[APP_TASK_ID_SENSOR],
+                   (unsigned long)snapshot.heartbeats[APP_TASK_ID_STORAGE],
+                   (unsigned long)snapshot.heartbeats[APP_TASK_ID_COMM],
+                   (unsigned long)snapshot.heartbeats[APP_TASK_ID_DISPLAY]);
     if ((len > 0) && (len < (int)sizeof(line)))
     {
         (void)BSP_Uart_Transmit(uart, (const uint8_t *)line,

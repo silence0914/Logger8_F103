@@ -135,8 +135,11 @@ void TaskSensor(void *argument)
         (void)App_State_Heartbeat(state, APP_TASK_ID_SENSOR);
 
         /*
-         * 正常由 LogTimer 每秒置 APP_EVENT_SAMPLE_DUE；如果定时器或事件链
-         * 出现异常，1 s 超时也会让循环继续采样，保证记录任务不会静默停摆。
+         * 只等待 LogTimer 每秒置位的 APP_EVENT_SAMPLE_DUE。
+         * 不再设同周期的 1 s 超时兜底：超时与 LogTimer 周期竞争时，
+         * 超时先返回会留下尚未消费的事件，下一次循环会立即再采样一次，
+         * 实测会把 1 Hz 记录变成约 1.67 Hz。
+         * 事件链异常由 TaskMonitor 的心跳检查发现并复位。
          */
         if (events != NULL)
         {
@@ -144,7 +147,7 @@ void TaskSensor(void *argument)
                                       APP_EVENT_SAMPLE_DUE,
                                       pdTRUE,
                                       pdFALSE,
-                                      pdMS_TO_TICKS(APP_LOG_PERIOD_MS));
+                                      portMAX_DELAY);
         }
         else
         {

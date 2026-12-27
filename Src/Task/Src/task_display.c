@@ -475,7 +475,12 @@ void TaskDisplay(void *argument)
             if (App_State_GetSnapshot(App_GetState(), &snapshot,
                                       APP_STATE_LOCK_TIMEOUT_MS))
             {
-                alarm = (snapshot.temp_alarm || snapshot.tilt_alarm);
+                /*
+                 * P9：TaskMonitor 判定心跳超时后会置 monitor_fault 并关闭
+                 * 蜂鸣器；TaskDisplay 不能再按报警状态重新打开蜂鸣器。
+                 */
+                alarm = (!snapshot.monitor_fault) &&
+                        (snapshot.temp_alarm || snapshot.tilt_alarm);
             }
         }
         TaskDisplay_UpdateAlarmOutputs(alarm, now_ms, &alarm_was_on,

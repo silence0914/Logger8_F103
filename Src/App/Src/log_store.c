@@ -15,7 +15,7 @@ _Static_assert((LOG_SECTOR_COUNT == (uint32_t)BOARD_W25Q64_SECTOR_COUNT),
 /* 数据区是扇区 2..2047 组成的连续逻辑环，用于按序号反推物理地址。 */
 #define LOG_DATA_BYTES (LOG_DATA_SECTOR_COUNT * LOG_SECTOR_SIZE)
 #define LOG_DATA_START (LOG_DATA_FIRST_SECTOR * LOG_SECTOR_SIZE)
-#define LOG_DATA_END (LOG_SECTOR_COUNT * LOG_SECTOR_SIZE)
+#define LOG_DATA_END (LOG_DATA_START + LOG_DATA_BYTES)
 
 /* 仅供本文件使用的元数据视图；写入 Flash 时仍走显式字节编码。 */
 typedef struct

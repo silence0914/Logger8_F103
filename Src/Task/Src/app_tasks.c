@@ -100,6 +100,10 @@ void App_Tasks_Create(void)
                       APP_TASK_COMM_STACK_WORDS, NULL,
                       APP_TASK_COMM_PRIORITY,
                       &s_task_handles[APP_TASK_ID_COMM]);
+    (void)xTaskCreate(TaskMonitor, "TaskMonitor",
+                      APP_TASK_MONITOR_STACK_WORDS, NULL,
+                      APP_TASK_MONITOR_PRIORITY,
+                      &s_task_handles[APP_TASK_ID_MONITOR]);
 }
 
 void App_Tasks_StartLogTimer(void)
